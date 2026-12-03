@@ -107,6 +107,28 @@
 // Google Apps Script 網頁應用程式網址（不是機密；每個請求都要附 Telegram 簽章才會回資料）
 var API_URL = 'https://script.google.com/macros/s/AKfycbzkAXGcSVLtGjeiAGNKrCn8xviFlxAle7ZmQqMGtVwEtkEbh8a6eSoZa4DEFDhuyg_OhQ/exec?miniapp=1';
 
+// 版本號：上傳時由 scripts/deploy_webapp.js 自動填入（本機檔案保留 __VERSION__ 字樣）
+var APP_VERSION = '20261203-2148';
+
+/**
+ * 有新版就自動重新載入。
+ * 為什麼需要：GitHub Pages 允許瀏覽器把網頁暫存 10 分鐘，Telegram 裡可能一直開到舊版。
+ * version.json 用 no-store 讀，一定是最新的；發現不同就換一個帶 ?v=新版本 的網址（網址不同就不會用到暫存）。
+ * 保留 # 後面的內容：Telegram 把使用者資料放在那裡。每個版本只重試一次，避免無限重新載入。
+ */
+(function checkVersion() {
+  if (APP_VERSION.indexOf('__') === 0 || !window.fetch) return; // 本機預覽不檢查
+  fetch('version.json?t=' + Date.now(), { cache: 'no-store' })
+    .then(function (r) { return r.ok ? r.json() : null; })
+    .then(function (v) {
+      if (!v || !v.version || v.version === APP_VERSION) return;
+      var key = 'reloaded_for_' + v.version;
+      try { if (sessionStorage.getItem(key)) return; sessionStorage.setItem(key, '1'); } catch (e) { /* 不能用 sessionStorage 也照樣重新載入一次 */ }
+      location.replace(location.pathname + '?v=' + encodeURIComponent(v.version) + location.hash);
+    })
+    .catch(function () { /* 檢查失敗就用目前版本，不影響使用 */ });
+})();
+
 var tg = window.Telegram && window.Telegram.WebApp;
 var initData = tg ? tg.initData : '';
 var user = tg && tg.initDataUnsafe ? tg.initDataUnsafe.user : null;
@@ -408,6 +430,7 @@ reloadBtn.addEventListener('click', function () {
 (function () {
   var dl = document.getElementById('env');
   var add = function (k, v) { dl.appendChild(el('dt', '', k)); dl.appendChild(el('dd', '', v)); };
+  add('網頁版本', APP_VERSION);
   add('在 Telegram 內', initData ? '是' : '否');
   add('Telegram 版本', tg ? tg.version + '（' + tg.platform + '）' : '—');
   add('主題', tg ? tg.colorScheme : '—');
