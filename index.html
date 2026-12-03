@@ -122,6 +122,18 @@
   .tag.bad { border-color: var(--bad); color: var(--bad); }
   .spinner { display: inline-block; width: 14px; height: 14px; border: 2px solid var(--hint); border-top-color: transparent; border-radius: 50%; animation: spin 1s linear infinite; vertical-align: -2px; margin-right: 6px; }
   @keyframes spin { to { transform: rotate(360deg); } }
+
+  /* 分類（ADR 0020） */
+  .tabs { display: flex; gap: 6px; overflow-x: auto; padding: 8px 0 2px; margin: 0 -14px; padding-left: 14px; padding-right: 14px; scrollbar-width: none; }
+  .tabs::-webkit-scrollbar { display: none; }
+  .chip { flex: none; border: 1px solid var(--hint); background: transparent; color: var(--text); border-radius: 16px; padding: 4px 12px; font-size: 14px; cursor: pointer; white-space: nowrap; }
+  .chip.on { border-color: var(--btn); background: var(--btn); color: var(--btn-text); }
+  .chip:disabled { opacity: .5; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .custom-row { display: flex; gap: 6px; margin-top: 10px; }
+  .custom-row input { flex: 1; min-width: 0; font-size: 15px; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--hint); background: var(--bg); color: var(--text); }
+  .custom-row button { flex: none; border: 0; border-radius: 10px; padding: 0 14px; font-size: 15px; background: var(--btn); color: var(--btn-text); cursor: pointer; }
+  .custom-row button:disabled { opacity: .5; }
 </style>
 </head>
 <body>
@@ -134,6 +146,8 @@
       </span>
     </header>
     <div id="summary" class="hint">&nbsp;</div>
+    <!-- 分類頁籤（ADR 0020）：點一下只看那一類 -->
+    <div id="tabs" class="tabs" hidden></div>
     <!-- 新增追蹤（第 4 階段）：和在聊天室貼網址相同 -->
     <div id="addPanel" class="section" hidden>
       <h2>＋ 新增追蹤</h2>
@@ -159,7 +173,7 @@
 var API_URL = 'https://script.google.com/macros/s/AKfycbzkAXGcSVLtGjeiAGNKrCn8xviFlxAle7ZmQqMGtVwEtkEbh8a6eSoZa4DEFDhuyg_OhQ/exec?miniapp=1';
 
 // 版本號：上傳時由 scripts/deploy_webapp.js 自動填入（本機檔案保留 __VERSION__ 字樣）
-var APP_VERSION = '20261203-2205';
+var APP_VERSION = '20261203-2220';
 
 /**
  * 有新版就自動重新載入。
@@ -222,6 +236,7 @@ function card(p) {
   var top = el('div', 'top');
   top.appendChild(el('span', 'badge platform', p.platformName));
   top.appendChild(el('span', '', '#' + p.id));
+  top.appendChild(el('span', 'badge plain', '🏷️ ' + p.category));
   if (p.watch) top.appendChild(el('span', 'badge plain', '👀 同款比價'));
   c.appendChild(top);
 
@@ -352,6 +367,9 @@ function openDetail(p) {
   }
   detailView.appendChild(sec);
 
+  // --- 分類（ADR 0020） ---
+  detailView.appendChild(categorySection(p));
+
   // --- 每日同款比價、跨平台比價（第 5、6 階段） ---
   detailView.appendChild(watchSection(p));
   detailView.appendChild(compareSection(p));
@@ -431,6 +449,67 @@ function openDetail(p) {
     if (mainBtn) { mainBtn.offClick(save); mainBtn.hideProgress(); mainBtn.hide(); }
     if (tg && tg.BackButton && tg.isVersionAtLeast('6.1')) { tg.BackButton.offClick(closeDetail); tg.BackButton.hide(); }
   };
+}
+
+// ---------- 分類（ADR 0020）：點選現有分類，或打自己想要的文字 ----------
+function categorySection(p) {
+  var sec = el('div', 'section');
+  sec.appendChild(el('h2', '', '🏷️ 分類'));
+  sec.appendChild(el('div', 'hint', '加入時會依商品名稱自動猜，猜錯可以在這裡改，也可以打自己想要的分類。'));
+  var chips = el('div', 'chips');
+  sec.appendChild(chips);
+  var row = el('div', 'custom-row');
+  var input = el('input');
+  input.type = 'text';
+  input.maxLength = 12;
+  input.placeholder = '自訂分類，例如：囤貨、送禮';
+  var useBtn = el('button', '', '使用');
+  row.appendChild(input);
+  row.appendChild(useBtn);
+  sec.appendChild(row);
+  var msg = el('div');
+  sec.appendChild(msg);
+  var busy = false;
+
+  function draw() {
+    chips.innerHTML = '';
+    var names = categories.slice();
+    if (names.indexOf(p.category) < 0 && p.category !== noCategory) names.push(p.category);
+    names.push(noCategory);
+    names.forEach(function (name) {
+      var b = el('button', name === p.category ? 'chip on' : 'chip', name);
+      b.disabled = busy;
+      b.addEventListener('click', function () { if (name !== p.category) choose(name); });
+      chips.appendChild(b);
+    });
+    useBtn.disabled = busy;
+  }
+
+  function choose(name) {
+    name = String(name || '').replace(/\s+/g, ' ').trim();
+    if (!name) { notice(msg, '請先打分類名稱。', false); return; }
+    if (name.length > 12) { notice(msg, '分類名稱最多 12 個字。', false); return; }
+    input.blur();
+    busy = true; draw();
+    notice(msg, '');
+    api('setCategory', { id: p.id, category: name })
+      .then(function (data) {
+        if (!data.ok) { notice(msg, '❌ ' + data.error, false); haptic('error'); return; }
+        p.category = data.category;
+        if (categories.indexOf(data.category) < 0 && data.category !== noCategory) categories.push(data.category);
+        input.value = '';
+        notice(msg, data.message, true);
+        haptic('success');
+        needReload = true;
+      })
+      .catch(function (err) { notice(msg, '❌ 連不到伺服器：' + err.message + '。請再試一次。', false); haptic('error'); })
+      .then(function () { busy = false; draw(); });
+  }
+
+  useBtn.addEventListener('click', function () { choose(input.value); });
+  input.addEventListener('keydown', function (e) { if (e.key === 'Enter') choose(input.value); });
+  draw();
+  return sec;
 }
 
 // ---------- 每日同款比價開關（第 5 階段，和 /watch、/unwatch 相同） ----------
@@ -715,6 +794,43 @@ function closeDetail() {
 // ---------- 載入清單 ----------
 var listBox = document.getElementById('list');
 var summaryBox = document.getElementById('summary');
+var tabsBox = document.getElementById('tabs');
+var allItems = [];
+var categories = [];      // 分類選單（預設＋自訂），由伺服器提供
+var noCategory = '未分類';
+var ALL = '全部';
+// 記住上次看的分類（關掉再開還是同一類）
+var currentCat = ALL;
+try { currentCat = localStorage.getItem('category_tab') || ALL; } catch (e) { /* 不能用 localStorage 就每次從「全部」開始 */ }
+
+/** 分類頁籤：只列出有商品的分類，依選單順序，「未分類」放最後 */
+function renderTabs() {
+  var counts = {};
+  allItems.forEach(function (p) { counts[p.category] = (counts[p.category] || 0) + 1; });
+  var order = categories.slice();
+  allItems.forEach(function (p) { if (order.indexOf(p.category) < 0 && p.category !== noCategory) order.push(p.category); });
+  order.push(noCategory);
+  var names = [ALL].concat(order.filter(function (c) { return counts[c]; }));
+  if (names.indexOf(currentCat) < 0) currentCat = ALL;
+  tabsBox.innerHTML = '';
+  tabsBox.hidden = names.length <= 2; // 只有一個分類時不需要頁籤
+  names.forEach(function (name) {
+    var b = el('button', name === currentCat ? 'chip on' : 'chip', name + ' ' + (name === ALL ? allItems.length : counts[name]));
+    b.addEventListener('click', function () {
+      currentCat = name;
+      try { localStorage.setItem('category_tab', name); } catch (e) { /* 忽略 */ }
+      renderTabs();
+      renderList();
+    });
+    tabsBox.appendChild(b);
+  });
+}
+
+function renderList() {
+  listBox.innerHTML = '';
+  allItems.filter(function (p) { return currentCat === ALL || p.category === currentCat; })
+    .forEach(function (p) { listBox.appendChild(card(p)); });
+}
 var reloadBtn = document.getElementById('reload');
 
 function showState(text, isErr) {
@@ -734,7 +850,11 @@ function load() {
     .then(function (data) {
       if (!data.ok) { showState('❌ ' + data.error, true); return; }
       listBox.innerHTML = '';
+      allItems = data.items;
+      categories = data.categories || [];
+      noCategory = data.noCategory || noCategory;
       if (!data.items.length) {
+        tabsBox.hidden = true;
         summaryBox.textContent = '';
         showState('目前沒有追蹤任何商品。\n按右上角「＋ 新增」，或在聊天室貼上商品網址就能開始追蹤。');
         return;
@@ -742,7 +862,8 @@ function load() {
       var hits = data.items.filter(function (p) { return p.target !== null && p.price !== null && p.price <= p.target; }).length;
       var errs = data.items.filter(function (p) { return p.lastError; }).length;
       summaryBox.textContent = '共 ' + data.items.length + ' 項' + (hits ? '・🎯 達標 ' + hits : '') + (errs ? '・⚠️ 失敗 ' + errs : '');
-      data.items.forEach(function (p) { listBox.appendChild(card(p)); });
+      renderTabs();
+      renderList();
     })
     .catch(function (err) {
       showState('❌ 連不到伺服器：' + err.message + '。請確認網路後按「重新整理」。', true);
