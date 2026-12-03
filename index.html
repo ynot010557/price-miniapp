@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>價格追蹤</title>
+<!-- Telegram 官方 Mini App 程式庫：提供使用者資料（含簽章）、主題顏色等（ADR 0019） -->
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+  /* 顏色用 Telegram 提供的主題變數，深色／淺色模式自動切換；括號內是在一般瀏覽器開啟時的備用色 */
+  :root {
+    --bg: var(--tg-theme-bg-color, #ffffff);
+    --text: var(--tg-theme-text-color, #222222);
+    --hint: var(--tg-theme-hint-color, #888888);
+    --link: var(--tg-theme-link-color, #2481cc);
+    --btn: var(--tg-theme-button-color, #2481cc);
+    --btn-text: var(--tg-theme-button-text-color, #ffffff);
+    --card: var(--tg-theme-secondary-bg-color, #f2f2f7);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 20px 16px; background: var(--bg); color: var(--text);
+    font-family: system-ui, -apple-system, "Noto Sans TC", "Microsoft JhengHei", sans-serif;
+    font-size: 16px; line-height: 1.6;
+  }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  .hint { color: var(--hint); font-size: 14px; }
+  .card { background: var(--card); border-radius: 12px; padding: 14px 16px; margin: 16px 0; }
+  button {
+    width: 100%; padding: 14px; border: 0; border-radius: 10px; font-size: 17px;
+    background: var(--btn); color: var(--btn-text); cursor: pointer;
+  }
+  button:disabled { opacity: .6; }
+  .ok { color: #2e9e4f; }
+  .err { color: #d93b3b; }
+  dl { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; margin: 0; font-size: 14px; }
+  dt { color: var(--hint); }
+  dd { margin: 0; word-break: break-all; }
+</style>
+</head>
+<body>
+  <h1 id="hello">你好</h1>
+  <div class="hint">價格追蹤 Mini App・第 0 階段連線測試</div>
+
+  <div class="card">
+    <button id="ping">測試連線</button>
+    <p id="result" class="hint">按上面的按鈕，確認這個畫面能跟 Google 上的機器人程式溝通。</p>
+  </div>
+
+  <div class="card">
+    <div class="hint" style="margin-bottom:6px">環境資訊（有問題時請截圖給開發者）</div>
+    <dl id="env"></dl>
+  </div>
+
+<script>
+// Google Apps Script 網頁應用程式網址（不是機密；每個請求都要附 Telegram 簽章才會回資料）
+var API_URL = 'https://script.google.com/macros/s/AKfycbzkAXGcSVLtGjeiAGNKrCn8xviFlxAle7ZmQqMGtVwEtkEbh8a6eSoZa4DEFDhuyg_OhQ/exec?miniapp=1';
+
+var tg = window.Telegram && window.Telegram.WebApp;
+var initData = tg ? tg.initData : '';
+var user = tg && tg.initDataUnsafe ? tg.initDataUnsafe.user : null;
+
+if (tg) {
+  tg.ready();   // 告訴 Telegram 畫面準備好了（不呼叫的話會一直顯示載入中）
+  tg.expand();  // 展開成較高的畫面
+}
+
+document.getElementById('hello').textContent = user ? '你好，' + (user.first_name || '') : '你好';
+
+// 環境資訊：只顯示有沒有拿到資料，不顯示簽章內容
+function addEnv(k, v) {
+  var dl = document.getElementById('env');
+  var dt = document.createElement('dt'); dt.textContent = k;
+  var dd = document.createElement('dd'); dd.textContent = v;
+  dl.appendChild(dt); dl.appendChild(dd);
+}
+addEnv('在 Telegram 內', initData ? '是' : '否（請從 Telegram 選單按鈕開啟）');
+addEnv('Telegram 版本', tg ? tg.version + '（' + tg.platform + '）' : '—');
+addEnv('主題', tg ? tg.colorScheme : '—');
+addEnv('使用者 id', user ? String(user.id) : '—');
+
+var btn = document.getElementById('ping');
+var result = document.getElementById('result');
+
+btn.addEventListener('click', function () {
+  btn.disabled = true;
+  result.className = 'hint';
+  result.textContent = '連線中…（第一次可能要 3～5 秒）';
+  var started = Date.now();
+  // 用 text/plain 送出：瀏覽器不會先送「預檢」請求（GAS 不支援預檢）。initData 放在內容裡，不放網址。
+  fetch(API_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({ initData: initData, action: 'ping' })
+  })
+    .then(function (res) {
+      if (!res.ok) throw new Error('伺服器回應 HTTP ' + res.status);
+      return res.json();
+    })
+    .then(function (data) {
+      var sec = ((Date.now() - started) / 1000).toFixed(1);
+      result.className = data.ok ? 'ok' : 'err';
+      result.textContent = (data.ok ? '✅ ' + data.message : '❌ ' + data.error) + '（' + sec + ' 秒）';
+      if (tg && tg.HapticFeedback) tg.HapticFeedback.notificationOccurred(data.ok ? 'success' : 'error');
+    })
+    .catch(function (err) {
+      result.className = 'err';
+      result.textContent = '❌ 連不到伺服器：' + err.message + '。請確認網路，或截圖給開發者。';
+    })
+    .then(function () { btn.disabled = false; });
+});
+</script>
+</body>
+</html>
