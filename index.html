@@ -62,20 +62,46 @@
   dl { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; margin: 8px 0 0; font-size: 13px; }
   dt { color: var(--hint); }
   dd { margin: 0; word-break: break-all; }
+
+  /* 商品詳細頁（第 2 階段） */
+  .notice { border-radius: 10px; padding: 10px 12px; margin: 10px 0; font-size: 14px; white-space: pre-line; }
+  .notice.good { background: rgba(46,158,79,.15); color: var(--good); }
+  .notice.bad { background: rgba(217,59,59,.12); color: var(--bad); }
+  .detail-name { font-size: 17px; font-weight: 600; margin: 8px 0 6px; }
+  .section { background: var(--card); border-radius: 14px; padding: 12px 14px; margin: 12px 0; }
+  .section h2 { font-size: 15px; margin: 0 0 8px; }
+  .field { display: flex; align-items: center; gap: 6px; }
+  .field span { font-size: 20px; color: var(--hint); }
+  input.price-input {
+    flex: 1; font-size: 20px; padding: 10px 12px; border-radius: 10px; min-width: 0;
+    border: 1px solid var(--hint); background: var(--bg); color: var(--text);
+  }
+  .btn { display: block; width: 100%; padding: 12px; border-radius: 10px; font-size: 16px; cursor: pointer; margin-top: 10px; }
+  .btn.primary { border: 0; background: var(--btn); color: var(--btn-text); }
+  .btn.ghost { border: 1px solid var(--btn); background: transparent; color: var(--btn); }
+  .btn.danger { border: 1px solid var(--bad); background: transparent; color: var(--bad); }
+  .btn:disabled { opacity: .5; }
+  .link-btn { border: 0; background: none; color: var(--link); padding: 6px 0 0; font-size: 14px; cursor: pointer; }
 </style>
 </head>
 <body>
-  <header>
-    <h1>追蹤清單</h1>
-    <button id="reload" class="icon-btn">↻ 重新整理</button>
-  </header>
-  <div id="summary" class="hint">&nbsp;</div>
-  <main id="list"><div class="state">載入中…</div></main>
+  <div id="listView">
+    <header>
+      <h1>追蹤清單</h1>
+      <button id="reload" class="icon-btn">↻ 重新整理</button>
+    </header>
+    <div id="summary" class="hint">&nbsp;</div>
+    <div id="listNotice"></div>
+    <main id="list"><div class="state">載入中…</div></main>
 
-  <details>
-    <summary>環境資訊（有問題時請截圖給開發者）</summary>
-    <dl id="env"></dl>
-  </details>
+    <details>
+      <summary>環境資訊（有問題時請截圖給開發者）</summary>
+      <dl id="env"></dl>
+    </details>
+  </div>
+
+  <!-- 商品詳細頁：點卡片進入，左上角返回（第 2 階段） -->
+  <div id="detailView" hidden></div>
 
 <script>
 // Google Apps Script 網頁應用程式網址（不是機密；每個請求都要附 Telegram 簽章才會回資料）
@@ -140,27 +166,199 @@ function card(p) {
 
   if (p.lowest !== null) c.appendChild(el('div', 'line sub', '追蹤以來最低 ' + money(p.lowest)));
 
-  // 跟近 30 天比（ADR 0018）：未滿 7 天只顯示累積進度，不下判斷
+  c.appendChild(histLine(p));
+  if (p.lastError) c.appendChild(el('div', 'line warn', '⚠️ 上次檢查失敗：' + p.lastError));
+  c.appendChild(el('div', 'line sub', '上次檢查 ' + timeText(p.lastCheckedAt) + '・點一下查看或修改'));
+
+  c.addEventListener('click', function () { openDetail(p); });
+  return c;
+}
+
+/** 跟近 30 天比（ADR 0018）：未滿 7 天只顯示累積進度，不下判斷 */
+function histLine(p) {
   var h = p.history;
-  if (h.enough) {
-    var cls = 'line', note = '';
-    if (h.pctVsAvg > 0) { cls += ' good'; note = '（比平均便宜 ' + h.pctVsAvg + '%）'; }
-    else if (h.pctVsAvg < 0) { cls += ' bad'; note = '（比平均貴 ' + (-h.pctVsAvg) + '%）'; }
-    else if (h.pctVsAvg === 0) note = '（和平均差不多）';
-    c.appendChild(el('div', cls, '近 30 天：最低 ' + money(h.min) + '｜平均 ' + money(h.avg) + note));
-  } else {
-    c.appendChild(el('div', 'line sub', '歷史資料累積中（' + h.days + '/' + h.minDays + ' 天）'));
+  if (!h.enough) return el('div', 'line sub', '歷史資料累積中（' + h.days + '/' + h.minDays + ' 天）');
+  var cls = 'line', note = '';
+  if (h.pctVsAvg > 0) { cls += ' good'; note = '（比平均便宜 ' + h.pctVsAvg + '%）'; }
+  else if (h.pctVsAvg < 0) { cls += ' bad'; note = '（比平均貴 ' + (-h.pctVsAvg) + '%）'; }
+  else if (h.pctVsAvg === 0) note = '（和平均差不多）';
+  return el('div', cls, '近 30 天：最低 ' + money(h.min) + '｜平均 ' + money(h.avg) + note);
+}
+
+/** 用 Telegram 的方式開外部瀏覽器（在 Mini App 裡直接換頁會離開這個畫面） */
+function openUrl(url) {
+  if (!url) return;
+  if (tg && tg.openLink) tg.openLink(url); else window.open(url, '_blank');
+}
+
+function haptic(type) {
+  if (tg && tg.HapticFeedback) tg.HapticFeedback.notificationOccurred(type);
+}
+
+/** 確認視窗：Telegram 6.2 起有原生的，較舊版本用瀏覽器的 */
+function confirmBox(text, cb) {
+  if (tg && tg.isVersionAtLeast && tg.isVersionAtLeast('6.2')) tg.showConfirm(text, cb);
+  else cb(window.confirm(text));
+}
+
+function notice(box, text, ok) {
+  box.innerHTML = '';
+  if (text) box.appendChild(el('div', ok ? 'notice good' : 'notice bad', text));
+}
+
+// ---------- 商品詳細頁（第 2 階段：修改目標價、取消追蹤） ----------
+var listView = document.getElementById('listView');
+var detailView = document.getElementById('detailView');
+var listNotice = document.getElementById('listNotice');
+var mainBtn = tg && tg.isVersionAtLeast && tg.isVersionAtLeast('6.1') ? tg.MainButton : null;
+var detailCleanup = null;
+var needReload = false;
+
+function openDetail(p) {
+  listView.hidden = true;
+  detailView.hidden = false;
+  detailView.innerHTML = '';
+  window.scrollTo(0, 0);
+  notice(listNotice, '');
+
+  // Telegram 有左上角返回鍵（6.1 起）；沒有時才在頁面上放返回按鈕
+  if (!(tg && tg.isVersionAtLeast && tg.isVersionAtLeast('6.1'))) {
+    var back = el('button', 'link-btn', '‹ 返回清單');
+    back.style.paddingBottom = '8px';
+    back.addEventListener('click', closeDetail);
+    detailView.appendChild(back);
+  }
+  var top = el('div', 'top');
+  top.appendChild(el('span', 'badge platform', p.platformName));
+  top.appendChild(el('span', '', '#' + p.id));
+  if (p.watch) top.appendChild(el('span', 'badge plain', '👀 同款比價'));
+  detailView.appendChild(top);
+  detailView.appendChild(el('div', 'detail-name', p.name || '（沒有名稱）'));
+
+  var row = el('div', 'price-row');
+  row.appendChild(el('span', p.price === null ? 'price none' : 'price', p.price === null ? '目前沒有價格' : money(p.price)));
+  if (p.lowest !== null) row.appendChild(el('span', 'sub', '追蹤以來最低 ' + money(p.lowest)));
+  detailView.appendChild(row);
+  detailView.appendChild(histLine(p));
+  if (p.lastError) detailView.appendChild(el('div', 'line warn', '⚠️ 上次檢查失敗：' + p.lastError));
+  detailView.appendChild(el('div', 'line sub', '上次檢查 ' + timeText(p.lastCheckedAt)));
+
+  var openBtn = el('button', 'btn ghost', '開啟商品頁 ↗');
+  openBtn.addEventListener('click', function () { openUrl(p.url); });
+  detailView.appendChild(openBtn);
+
+  var msgBox = el('div');
+  detailView.appendChild(msgBox);
+
+  // --- 目標價 ---
+  var sec = el('div', 'section');
+  sec.appendChild(el('h2', '', '🎯 目標價'));
+  sec.appendChild(el('div', 'hint', '價格低於或等於目標價時，每日檢查會通知你。留白代表不設定。'));
+  var field = el('div', 'field');
+  field.style.marginTop = '8px';
+  field.appendChild(el('span', '', '$'));
+  var input = el('input', 'price-input');
+  input.type = 'text';
+  input.inputMode = 'numeric';      // 手機跳出數字鍵盤
+  input.placeholder = '例如 1200';
+  input.value = p.target !== null ? String(p.target) : '';
+  field.appendChild(input);
+  sec.appendChild(field);
+  // 沒有 Telegram 底部主按鈕時（版本太舊）才顯示頁面內的儲存按鈕
+  var pageSave = null;
+  if (!mainBtn) {
+    pageSave = el('button', 'btn primary', '儲存目標價');
+    sec.appendChild(pageSave);
+  }
+  if (p.target !== null) {
+    var clearBtn = el('button', 'link-btn', '取消目標價');
+    clearBtn.addEventListener('click', function () { input.value = ''; save(); });
+    sec.appendChild(clearBtn);
+  }
+  detailView.appendChild(sec);
+
+  // --- 取消追蹤 ---
+  var delBtn = el('button', 'btn danger', '🗑 取消追蹤這個商品');
+  delBtn.style.marginTop = '20px';
+  detailView.appendChild(delBtn);
+  detailView.appendChild(el('div', 'hint', '取消後價格歷史仍保留在試算表中。'));
+
+  var busy = false;
+  function setBusy(b) {
+    busy = b;
+    delBtn.disabled = b;
+    if (pageSave) pageSave.disabled = b;
+    if (mainBtn) { if (b) mainBtn.showProgress(); else mainBtn.hideProgress(); }
   }
 
-  if (p.lastError) c.appendChild(el('div', 'line warn', '⚠️ 上次檢查失敗：' + p.lastError));
-  c.appendChild(el('div', 'line sub', '上次檢查 ' + timeText(p.lastCheckedAt) + '・點一下開啟商品頁'));
+  function save() {
+    if (busy) return;
+    var raw = input.value.replace(/[,，$元\s]/g, '');
+    if (raw !== '' && !/^\d+$/.test(raw)) {
+      notice(msgBox, '目標價請填整數（例如 1200），不要有小數點或文字。', false);
+      haptic('error');
+      return;
+    }
+    input.blur(); // 收起鍵盤
+    setBusy(true);
+    notice(msgBox, '');
+    api('setTarget', { id: p.id, target: raw })
+      .then(function (data) {
+        notice(msgBox, data.ok ? data.message : '❌ ' + data.error, data.ok);
+        haptic(data.ok ? 'success' : 'error');
+        if (data.ok) { p.target = raw === '' || Number(raw) === 0 ? null : Number(raw); needReload = true; }
+      })
+      .catch(function (err) { notice(msgBox, '❌ 連不到伺服器：' + err.message + '。請再試一次。', false); haptic('error'); })
+      .then(function () { setBusy(false); });
+  }
 
-  // 點卡片：用 Telegram 的方式開外部瀏覽器（在 Mini App 裡直接換頁會離開清單）
-  c.addEventListener('click', function () {
-    if (!p.url) return;
-    if (tg && tg.openLink) tg.openLink(p.url); else window.open(p.url, '_blank');
-  });
-  return c;
+  function del() {
+    if (busy) return;
+    confirmBox('確定要取消追蹤「' + (p.name || '#' + p.id).slice(0, 40) + '」嗎？', function (yes) {
+      if (!yes) return;
+      setBusy(true);
+      api('delete', { id: p.id })
+        .then(function (data) {
+          if (data.ok) {
+            haptic('success');
+            closeDetail();
+            notice(listNotice, data.message, true);
+            load();
+          } else {
+            notice(msgBox, '❌ ' + data.error, false);
+            haptic('error');
+          }
+        })
+        .catch(function (err) { notice(msgBox, '❌ 連不到伺服器：' + err.message + '。請再試一次。', false); haptic('error'); })
+        .then(function () { setBusy(false); });
+    });
+  }
+
+  delBtn.addEventListener('click', del);
+  if (pageSave) pageSave.addEventListener('click', save);
+  input.addEventListener('keydown', function (e) { if (e.key === 'Enter') save(); });
+
+  if (mainBtn) {
+    mainBtn.setText('儲存目標價');
+    mainBtn.onClick(save);
+    mainBtn.show();
+  }
+  if (tg && tg.BackButton && tg.isVersionAtLeast('6.1')) {
+    tg.BackButton.onClick(closeDetail);
+    tg.BackButton.show();
+  }
+  // 離開詳細頁時要拿掉按鈕的事件，不然下一次會重複儲存到別的商品
+  detailCleanup = function () {
+    if (mainBtn) { mainBtn.offClick(save); mainBtn.hideProgress(); mainBtn.hide(); }
+    if (tg && tg.BackButton && tg.isVersionAtLeast('6.1')) { tg.BackButton.offClick(closeDetail); tg.BackButton.hide(); }
+  };
+}
+
+function closeDetail() {
+  if (detailCleanup) { detailCleanup(); detailCleanup = null; }
+  detailView.hidden = true;
+  listView.hidden = false;
+  if (needReload) { needReload = false; load(); }
 }
 
 // ---------- 載入清單 ----------
