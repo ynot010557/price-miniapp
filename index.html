@@ -82,6 +82,20 @@
   .btn.danger { border: 1px solid var(--bad); background: transparent; color: var(--bad); }
   .btn:disabled { opacity: .5; }
   .link-btn { border: 0; background: none; color: var(--link); padding: 6px 0 0; font-size: 14px; cursor: pointer; }
+
+  /* 價格走勢圖（第 3 階段） */
+  .chart svg { display: block; width: 100%; height: auto; touch-action: pan-y; }
+  .chart .axis { font-size: 10px; fill: var(--hint); }
+  .chart .grid { stroke: var(--hint); stroke-opacity: .25; stroke-width: 1; }
+  .chart .line { fill: none; stroke: var(--btn); stroke-width: 2.5; stroke-linejoin: round; stroke-linecap: round; }
+  .chart .area { fill: var(--btn); fill-opacity: .12; }
+  .chart .dot { fill: var(--btn); }
+  .chart .dot.low { fill: var(--good); }
+  .chart .target { stroke: var(--good); stroke-width: 1.5; stroke-dasharray: 5 4; }
+  .chart .target-label { font-size: 10px; fill: var(--good); }
+  .chart .cursor { stroke: var(--hint); stroke-width: 1; }
+  .chart .cursor-dot { fill: var(--bg); stroke: var(--btn); stroke-width: 2.5; }
+  .chart-caption { font-size: 13px; margin-top: 4px; min-height: 20px; }
 </style>
 </head>
 <body>
@@ -108,7 +122,7 @@
 var API_URL = 'https://script.google.com/macros/s/AKfycbzkAXGcSVLtGjeiAGNKrCn8xviFlxAle7ZmQqMGtVwEtkEbh8a6eSoZa4DEFDhuyg_OhQ/exec?miniapp=1';
 
 // 版本號：上傳時由 scripts/deploy_webapp.js 自動填入（本機檔案保留 __VERSION__ 字樣）
-var APP_VERSION = '20261203-2148';
+var APP_VERSION = '20261203-2155';
 
 /**
  * 有新版就自動重新載入。
@@ -265,6 +279,8 @@ function openDetail(p) {
   if (p.lastError) detailView.appendChild(el('div', 'line warn', '⚠️ 上次檢查失敗：' + p.lastError));
   detailView.appendChild(el('div', 'line sub', '上次檢查 ' + timeText(p.lastCheckedAt)));
 
+  detailView.appendChild(chartSection(p));
+
   var openBtn = el('button', 'btn ghost', '開啟商品頁 ↗');
   openBtn.addEventListener('click', function () { openUrl(p.url); });
   detailView.appendChild(openBtn);
@@ -374,6 +390,125 @@ function openDetail(p) {
     if (mainBtn) { mainBtn.offClick(save); mainBtn.hideProgress(); mainBtn.hide(); }
     if (tg && tg.BackButton && tg.isVersionAtLeast('6.1')) { tg.BackButton.offClick(closeDetail); tg.BackButton.hide(); }
   };
+}
+
+// ---------- 價格走勢圖（第 3 階段） ----------
+// 為什麼自己用 SVG 畫：資料最多 30 個點，自己畫就夠了；不用外部圖表套件，少一個會壞或變慢的地方。
+var SVG_NS = 'http://www.w3.org/2000/svg';
+function svgEl(tag, attrs, cls) {
+  var e = document.createElementNS(SVG_NS, tag);
+  for (var k in attrs) e.setAttribute(k, attrs[k]);
+  if (cls) e.setAttribute('class', cls);
+  return e;
+}
+function dayLabel(day) { var x = day.split('-'); return Number(x[1]) + '/' + Number(x[2]); }
+function dayMs(day) { return Date.UTC(+day.slice(0, 4), +day.slice(5, 7) - 1, +day.slice(8, 10)); }
+
+/** 把價格四捨五入成好看的刻度（例：1234 → 1200） */
+function niceStep(range) {
+  var raw = range / 3;
+  var pow = Math.pow(10, Math.floor(Math.log(raw) / Math.LN10));
+  var n = raw / pow;
+  return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 5 ? 5 : 10) * pow;
+}
+
+function chartSection(p) {
+  var sec = el('div', 'section chart');
+  sec.appendChild(el('h2', '', '📈 近 30 天價格走勢'));
+  var daily = (p.history && p.history.daily) || [];
+  if (!daily.length) {
+    sec.appendChild(el('div', 'hint', '還沒有價格紀錄。每天早上檢查後會累積一筆。'));
+    return sec;
+  }
+
+  // 依畫面實際寬度畫（1 單位 = 1 像素），字才不會在寬螢幕上被放大；四邊留白，左邊放價格刻度
+  var W = Math.max(260, Math.min(720, (detailView.clientWidth || 340) - 28)), H = 180, L = 50, R = 10, T = 14, B = 22;
+  var prices = daily.map(function (d) { return d.price; });
+  var lo = Math.min.apply(null, prices), hi = Math.max.apply(null, prices);
+  // 目標價離價格不會太遠時才畫進圖裡（太遠會把折線壓成一條平線）
+  var showTarget = p.target !== null && p.target >= lo * 0.6 && p.target <= hi * 1.4;
+  if (showTarget) { lo = Math.min(lo, p.target); hi = Math.max(hi, p.target); }
+  if (hi === lo) { hi += Math.max(1, Math.round(hi * 0.05)); lo -= Math.max(1, Math.round(lo * 0.05)); }
+  var step = niceStep(hi - lo);
+  lo = Math.floor(lo / step) * step;
+  hi = Math.ceil(hi / step) * step;
+
+  // 橫軸用真實日期（中間有沒檢查的日子，間隔會比較寬），只有一天時放中間
+  var t0 = dayMs(daily[0].day), t1 = dayMs(daily[daily.length - 1].day);
+  var x = function (d) { return t1 === t0 ? L + (W - L - R) / 2 : L + (dayMs(d.day) - t0) / (t1 - t0) * (W - L - R); };
+  var y = function (v) { return T + (hi - v) / (hi - lo) * (H - T - B); };
+
+  var svg = svgEl('svg', { viewBox: '0 0 ' + W + ' ' + H, role: 'img', 'aria-label': '近 30 天價格走勢圖' });
+
+  // 價格刻度與格線
+  for (var v = lo; v <= hi + step / 2; v += step) {
+    svg.appendChild(svgEl('line', { x1: L, x2: W - R, y1: y(v), y2: y(v) }, 'grid'));
+    var lab = svgEl('text', { x: L - 6, y: y(v) + 3, 'text-anchor': 'end' }, 'axis');
+    lab.textContent = '$' + Number(v).toLocaleString('en-US');
+    svg.appendChild(lab);
+  }
+  // 日期（頭、尾）
+  var first = svgEl('text', { x: x(daily[0]), y: H - 6, 'text-anchor': daily.length > 1 ? 'start' : 'middle' }, 'axis');
+  first.textContent = dayLabel(daily[0].day);
+  svg.appendChild(first);
+  if (daily.length > 1) {
+    var last = svgEl('text', { x: x(daily[daily.length - 1]), y: H - 6, 'text-anchor': 'end' }, 'axis');
+    last.textContent = dayLabel(daily[daily.length - 1].day);
+    svg.appendChild(last);
+  }
+
+  // 目標價虛線
+  if (showTarget) {
+    svg.appendChild(svgEl('line', { x1: L, x2: W - R, y1: y(p.target), y2: y(p.target) }, 'target'));
+    var tl = svgEl('text', { x: L + 4, y: y(p.target) - 4, 'text-anchor': 'start' }, 'target-label');
+    tl.textContent = '目標 ' + money(p.target);
+    svg.appendChild(tl);
+  }
+
+  // 折線與下方淡色區塊
+  var pts = daily.map(function (d) { return x(d).toFixed(1) + ',' + y(d.price).toFixed(1); });
+  if (daily.length > 1) {
+    svg.appendChild(svgEl('polygon', { points: x(daily[0]).toFixed(1) + ',' + (H - B) + ' ' + pts.join(' ') + ' ' + x(daily[daily.length - 1]).toFixed(1) + ',' + (H - B) }, 'area'));
+    svg.appendChild(svgEl('polyline', { points: pts.join(' ') }, 'line'));
+  }
+  // 每天一個點；最低價用綠色
+  var minPrice = Math.min.apply(null, prices);
+  daily.forEach(function (d) {
+    svg.appendChild(svgEl('circle', { cx: x(d), cy: y(d.price), r: daily.length > 20 ? 2 : 3 }, d.price === minPrice ? 'dot low' : 'dot'));
+  });
+
+  // 點一下或滑過圖表：顯示最近那一天的價格
+  var cursor = svgEl('line', { y1: T, y2: H - B, visibility: 'hidden' }, 'cursor');
+  var cursorDot = svgEl('circle', { r: 4.5, visibility: 'hidden' }, 'cursor-dot');
+  svg.appendChild(cursor);
+  svg.appendChild(cursorDot);
+  var caption = el('div', 'chart-caption hint');
+  var defaultCaption = '最低 ' + money(minPrice) + '・最高 ' + money(Math.max.apply(null, prices)) + '・共 ' + daily.length + ' 天（點圖表看每天的價格）';
+  caption.textContent = defaultCaption;
+
+  function pick(ev) {
+    var box = svg.getBoundingClientRect();
+    var px = (ev.clientX - box.left) / box.width * W;
+    var best = daily[0];
+    daily.forEach(function (d) { if (Math.abs(x(d) - px) < Math.abs(x(best) - px)) best = d; });
+    cursor.setAttribute('x1', x(best)); cursor.setAttribute('x2', x(best));
+    cursorDot.setAttribute('cx', x(best)); cursorDot.setAttribute('cy', y(best.price));
+    cursor.setAttribute('visibility', 'visible'); cursorDot.setAttribute('visibility', 'visible');
+    var diff = p.target !== null ? (best.price <= p.target ? '・🎯 已達目標' : '・距目標 ' + money(best.price - p.target)) : '';
+    caption.textContent = dayLabel(best.day) + '：' + money(best.price) + diff;
+    caption.className = 'chart-caption';
+  }
+  svg.addEventListener('pointerdown', pick);
+  svg.addEventListener('pointermove', pick);
+  svg.addEventListener('pointerleave', function () {
+    cursor.setAttribute('visibility', 'hidden'); cursorDot.setAttribute('visibility', 'hidden');
+    caption.textContent = defaultCaption; caption.className = 'chart-caption hint';
+  });
+
+  sec.appendChild(svg);
+  sec.appendChild(caption);
+  if (daily.length < 2) sec.appendChild(el('div', 'hint', '目前只有 1 天的紀錄，之後每天會多一個點。'));
+  return sec;
 }
 
 function closeDetail() {
